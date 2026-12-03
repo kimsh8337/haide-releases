@@ -16,6 +16,14 @@ Haide는 macOS용 **IDE + ADE**입니다. AI 에이전트 개발 환경(ADE)과 
 
 이 저장소는 설치 파일 배포용입니다. 설치 파일은 [Releases](../../releases)에 있습니다.
 
+## 사용 예시
+
+Haide에서 실행한 Codex가 `haide` CLI로 워커를 띄워 구현과 오류 재현을 각각의 Git 워크트리에 맡깁니다. Haide에서 워커의 상태와 로그를 따라가고, CLI와 작업 현황에서 완료 보고를 확인합니다. 결과는 내장된 VS Code급 편집기에서 바로 검토할 수 있습니다.
+
+![Haide에서 CLI로 워커를 실행하고 워크트리별 진행 상황과 완료 보고를 확인하는 데모](docs/media/haide-worktree-demo.webp)
+
+[4K MP4 다운로드](docs/media/haide-worktree-demo.mp4?raw=true)
+
 ## 요구 사항
 
 - macOS 11 이상, **Apple Silicon(M1 이상)**. Intel Mac은 지원하지 않습니다.
