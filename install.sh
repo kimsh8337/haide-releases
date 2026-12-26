@@ -137,6 +137,26 @@ cleanup() {
   exit "$status"
 }
 
+# The signed identity and expected version must match both before requesting
+# quit and after copying onto the destination filesystem.
+verify_app() {
+  local app="$1" expected_version="$2"
+  local plist="$app/Contents/Info.plist"
+  local actual_id actual_requirement
+  [[ -d "$app" && ! -L "$app" ]] || fail 'zip에서 Haide.app을 찾을 수 없습니다.'
+  actual_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")
+  [[ "$actual_id" == "$bundle_id" ]] || fail 'Haide 앱의 번들 ID가 다릅니다.'
+  codesign --verify --deep --strict "$app" || fail 'Haide 앱의 코드 서명 검증에 실패했습니다.'
+  actual_requirement=$(codesign -dr- "$app" 2>/dev/null)
+  [[ "${actual_requirement#\# }" == "designated => $requirement" ]] ||
+    fail 'Haide 앱의 지정 요구 사항이 다릅니다.'
+  codesign --verify -R "=$requirement" "$app" || fail 'Haide 앱의 서명 요구 사항이 다릅니다.'
+  verified_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
+  [[ "$verified_version" =~ $version_pattern ]] || fail 'Haide 앱의 버전 형식이 올바르지 않습니다.'
+  [[ -z "$expected_version" || "$verified_version" == "$expected_version" ]] ||
+    fail '설치하려는 버전과 다운로드한 앱의 버전이 다릅니다.'
+}
+
 main() {
   [[ "$(uname -s)" == Darwin ]] || fail 'Haide 설치는 macOS에서 지원됩니다.'
   [[ "$(uname -m)" == arm64 ]] || fail 'Haide 설치는 Apple Silicon(arm64)에서 지원됩니다.'
@@ -167,8 +187,15 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  curl -fL --retry 3 -o "$temporary/$zip" "${base_url%/}/$zip"
-  curl -fL --retry 3 -o "$temporary/SHA256SUMS" "${base_url%/}/SHA256SUMS"
+  local protocol='=https'
+  case "$base_url" in
+    https://*) ;;
+    file:///*) protocol='=file' ;;
+    *) fail '설치 파일은 HTTPS 주소에서만 받을 수 있습니다.' ;;
+  esac
+  local curl_options=(-q -fL --proto "$protocol" --proto-redir '=https' --retry 3)
+  curl "${curl_options[@]}" -o "$temporary/$zip" "${base_url%/}/$zip"
+  curl "${curl_options[@]}" -o "$temporary/SHA256SUMS" "${base_url%/}/SHA256SUMS"
   local expected actual
   expected=$(awk -v name="$zip" '
     NF == 2 && $2 == name { count++; print tolower($1) }
@@ -180,17 +207,9 @@ main() {
 
   ditto -x -k "$temporary/$zip" "$temporary/unpacked"
   local app="$temporary/unpacked/Haide.app"
-  local plist="$app/Contents/Info.plist"
-  local actual_id actual_requirement version
-  [[ -d "$app" && ! -L "$app" ]] || fail 'zip에서 Haide.app을 찾을 수 없습니다.'
-  actual_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")
-  [[ "$actual_id" == "$bundle_id" ]] || fail 'Haide 앱의 번들 ID가 다릅니다.'
-  codesign --verify --deep --strict "$app" || fail 'Haide 앱의 코드 서명 검증에 실패했습니다.'
-  actual_requirement=$(codesign -dr- "$app" 2>/dev/null)
-  [[ "${actual_requirement#\# }" == "designated => $requirement" ]] ||
-    fail 'Haide 앱의 지정 요구 사항이 다릅니다.'
-  codesign --verify -R "=$requirement" "$app" || fail 'Haide 앱의 서명 요구 사항이 다릅니다.'
-  version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
+  local verified_version version
+  verify_app "$app" "${HAIDE_VERSION:-}"
+  version="$verified_version"
 
   local directory="${HAIDE_INSTALL_DIR:-/Applications}"
   local cannot_write='설치 폴더에 쓸 수 없습니다. HAIDE_INSTALL_DIR=~/Applications 를 지정해 다시 실행하세요.'
@@ -222,7 +241,7 @@ main() {
   fi
   lock="$lock_path"
   target="$directory/Haide.app"
-  local new_app="$directory/.Haide.app.new-$$"
+  local new_app="$directory/.Haide.app.new-$$.app"
   local old_app="$directory/.Haide.app.old-$$"
   [[ ! -e "$new_app" && ! -L "$new_app" && ! -e "$old_app" && ! -L "$old_app" ]] ||
     fail '이전 설치의 임시 파일을 확인하세요.'
@@ -233,6 +252,7 @@ main() {
   ditto "$app" "$staged"
   # Recursive deletion succeeds when the attribute is absent.
   xattr -dr com.apple.quarantine "$staged"
+  verify_app "$staged" "$version"
   if app_running; then
     fail 'Haide가 다시 실행되었습니다. 종료한 뒤 설치를 다시 실행하세요.'
   fi
