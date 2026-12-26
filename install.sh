@@ -151,6 +151,11 @@ verify_app() {
   [[ "${actual_requirement#\# }" == "designated => $requirement" ]] ||
     fail 'Haide 앱의 지정 요구 사항이 다릅니다.'
   codesign --verify -R "=$requirement" "$app" || fail 'Haide 앱의 서명 요구 사항이 다릅니다.'
+  if [[ -n "$developer_team" ]]; then
+    [[ "$developer_team" =~ ^[A-Z0-9]{10}$ ]] || fail 'Developer ID 팀 형식이 올바르지 않습니다.'
+    codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.OU] = \"$developer_team\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized" "$app" ||
+      fail 'Haide 앱의 Developer ID와 공증을 확인할 수 없습니다.'
+  fi
   verified_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
   [[ "$verified_version" =~ $version_pattern ]] || fail 'Haide 앱의 버전 형식이 올바르지 않습니다.'
   [[ -z "$expected_version" || "$verified_version" == "$expected_version" ]] ||
@@ -162,6 +167,7 @@ main() {
   [[ "$(uname -m)" == arm64 ]] || fail 'Haide 설치는 Apple Silicon(arm64)에서 지원됩니다.'
 
   local bundle_id='io.github.kimsh8337.haide'
+  local developer_team=''
   local requirement='identifier "io.github.kimsh8337.haide" and certificate leaf = H"95e89c6e0aa6379f28e9817df6e1416efd24437f"'
   local release_url='https://github.com/kimsh8337/haide-releases/releases'
   local base_url="$release_url/latest/download"
@@ -210,6 +216,10 @@ main() {
   local verified_version version
   verify_app "$app" "${HAIDE_VERSION:-}"
   version="$verified_version"
+  if [[ "${HAIDE_VERIFY_ONLY:-0}" == 1 ]]; then
+    printf 'Haide %s 체크섬과 코드 서명을 확인했습니다.\n' "$version"
+    return 0
+  fi
 
   local directory="${HAIDE_INSTALL_DIR:-/Applications}"
   local cannot_write='설치 폴더에 쓸 수 없습니다. HAIDE_INSTALL_DIR=~/Applications 를 지정해 다시 실행하세요.'
@@ -247,12 +257,21 @@ main() {
     fail '이전 설치의 임시 파일을 확인하세요.'
   staged="$new_app"
   previous="$old_app"
-  wait_for_haide
+  if [[ -n "${HAIDE_ON_QUIT_FROM:-}" ]]; then
+    [[ -n "$developer_team" && "${HAIDE_NO_OPEN:-}" == 1 && -n "${HAIDE_VERSION:-}" ]] ||
+      fail '종료 시 자동 설치 조건이 맞지 않습니다.'
+    # A user who reopened Haide should not see another quit request.
+    if app_running; then fail 'Haide가 실행 중이어서 자동 설치를 중단합니다.'; fi
+  else
+    wait_for_haide
+  fi
   stop_if_cancelled
   ditto "$app" "$staged"
   # Recursive deletion succeeds when the attribute is absent.
-  xattr -dr com.apple.quarantine "$staged"
+  if [[ -z "$developer_team" ]]; then xattr -dr com.apple.quarantine "$staged"; fi
   verify_app "$staged" "$version"
+  # Do not overwrite a different build installed while the download was running.
+  if [[ -n "${HAIDE_ON_QUIT_FROM:-}" ]]; then verify_app "$target" "$HAIDE_ON_QUIT_FROM"; fi
   if app_running; then
     fail 'Haide가 다시 실행되었습니다. 종료한 뒤 설치를 다시 실행하세요.'
   fi
